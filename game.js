@@ -34,9 +34,12 @@ export function reconcileGame(s) {
     for (const y of g.youth) {
         const j = byId(s.journeys, y.journeyId);
         const max = Math.max(y.baselineOVR ?? 0, ...s.snapshots.filter(x => x.playerId === y.playerId && byId(s.seasons, x.seasonId).journeyId === j.id && x.date > y.enrolled && reliableDevelopmentOVR(s, x) !== null && (!/^FC\s*27$/i.test(byId(s.careers, j.careerId).edition) || (() => { const pos = s.roster?.academy.find(a => a.playerId === y.playerId && a.journeyId === j.id)?.position ?? null; return pos !== null && (x.baselinePosition ?? x.position) === pos; })())).map(x => reliableDevelopmentOVR(s, x)));
+        const manual = (s.roster?.ratings ?? []).filter(x => x.playerId === y.playerId && byId(s.seasons, x.seasonId).journeyId === j.id);
+        const verifiedEnds = manual.filter(x => x.phase === 'end' && manual.some(a => a.phase === 'start' && a.position === x.position && byId(s.seasons, a.seasonId).start <= byId(s.seasons, x.seasonId).end));
+        const verifiedMax = Math.max(max, ...verifiedEnds.map(x => x.value));
         for (const n of [70, 80, 90]) {
             const m = `ovr${n}`;
-            const observed = y.baselineOVR !== null && y.baselineOVR < n && max >= n;
+            const observed = y.baselineOVR !== null && y.baselineOVR < n && verifiedMax >= n;
             const f = g.facts.find(x => x.playerId === y.playerId && x.journeyId === j.id && x.milestone === m);
             if (observed || f || g.xp.some(x => x.id === `a:${j.id}:${y.playerId}:${m}`)) {
                 const active = f ? f.achieved : observed;

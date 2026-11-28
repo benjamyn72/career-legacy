@@ -279,6 +279,7 @@ function perform(s, q) {
         case 'newTalent':
         case 'promoteTalent':
         case 'setPortrait':
+        case 'setBaseRatings':
             performRoster(s, q);
             break;
         case 'commitScan': {
