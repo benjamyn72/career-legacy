@@ -1,4 +1,5 @@
 import { includesCountry, sameCountry } from './identity.js';
+import { reliableDevelopmentOVR } from './fc27.js';
 import { eventModifiers } from './events.js';
 import { byId, need, integer, canonical, date, key, prevDay } from './model.js';
 import { validateRule, blankSkills, effective, identity, matchDecision, allowedScout } from './rules.js';
@@ -32,7 +33,7 @@ export function reconcileGame(s) {
     const g = init(s);
     for (const y of g.youth) {
         const j = byId(s.journeys, y.journeyId);
-        const max = Math.max(y.baselineOVR ?? 0, ...s.snapshots.filter(x => x.playerId === y.playerId && byId(s.seasons, x.seasonId).journeyId === j.id && x.date > y.enrolled && x.ovr !== null).map(x => x.ovr));
+        const max = Math.max(y.baselineOVR ?? 0, ...s.snapshots.filter(x => x.playerId === y.playerId && byId(s.seasons, x.seasonId).journeyId === j.id && x.date > y.enrolled && reliableDevelopmentOVR(s, x) !== null && (!/^FC\s*27$/i.test(byId(s.careers, j.careerId).edition) || (() => { const pos = s.roster?.academy.find(a => a.playerId === y.playerId && a.journeyId === j.id)?.position ?? null; return pos !== null && (x.baselinePosition ?? x.position) === pos; })())).map(x => reliableDevelopmentOVR(s, x)));
         for (const n of [70, 80, 90]) {
             const m = `ovr${n}`;
             const observed = y.baselineOVR !== null && y.baselineOVR < n && max >= n;

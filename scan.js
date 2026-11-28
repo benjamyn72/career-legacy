@@ -1,6 +1,20 @@
 import { byId, need, canonical, date, integer, label, key } from './model.js';
 const kinds = ['status', 'stats', 'attributes', 'financial', 'league', 'calendar', 'youth', 'transfer'];
 const fields = { status: ['name', 'pos', 'number', 'ovr', 'role'], stats: ['name', 'pos', 'apps', 'goals', 'assists', 'clean_sheets'], attributes: ['name', 'pos', 'age', 'ovr', 'plan'], financial: ['name', 'pos', 'age', 'value', 'wage', 'contract'], league: ['club', 'rank', 'played', 'won', 'draw', 'lost', 'gf', 'ga', 'gd', 'points'], calendar: ['date', 'gf', 'ga', 'outcome', 'competition', 'opponent', 'venue'], youth: ['name', 'pos', 'age', 'ovr', 'potential_min', 'potential_max', 'plan'], transfer: ['name', 'date', 'from', 'to', 'fee'] };
+// FC27-only extensions are optional, not silently mapped to historical FC26 fields.
+const extended = {
+    status: ['baseline_ovr', 'dynamic_ovr', 'baseline_position', 'form', 'morale', 'match_fitness', 'squad_rank', 'loan_status', 'loan_club'],
+    attributes: ['baseline_ovr', 'dynamic_ovr', 'baseline_position', 'growth_profile'],
+    youth: ['baseline_ovr', 'dynamic_ovr', 'baseline_position', 'growth_profile'],
+    transfer: ['transfer_type']
+};
+function allowedFields(k, c) { return fields[k].every(f => Object.hasOwn(c, f)) && Object.keys(c).every(f => fields[k].includes(f) || (extended[k] ?? []).includes(f)); }
+const allowedLoan = new Set(['active', 'loaned_out', 'loaned_in', 'unknown']);
+const allowedTransfer = new Set(['permanent', 'loan_out', 'loan_in', 'loan_return', 'unknown']);
+function extendedCheck(k, c) { if (c.loan_status != null)
+    need(k === 'status' && allowedLoan.has(String(c.loan_status)), 'Invalid loan status'); if (c.transfer_type != null)
+    need(k === 'transfer' && allowedTransfer.has(String(c.transfer_type)), 'Invalid transfer type'); if ((c.loan_club ?? null) !== null)
+    need(c.loan_status === 'loaned_out' || c.loan_status === 'loaned_in', 'Loan club requires explicit loan state'); }
 export function manualDraft(kind, rowCount, sourceHash, month = null) { need(kinds.includes(kind) && /^[a-f0-9]{64}$/.test(sourceHash), 'Invalid manual source'); integer(rowCount, 1, 100); if (kind === 'calendar') {
     need(month !== null, 'Calendar month required');
     date(month + '-01');
@@ -9,7 +23,7 @@ else
     need(month === null, 'Unexpected month'); return { kind, sourceHash, filename: 'Manual entry', month, unresolved: 0, rows: Array.from({ length: rowCount }, (_, sourceRow) => ({ sourceRow, cells: Object.fromEntries(fields[kind].map(f => [f, null])), warnings: ['Manual entry – not OCR'], raw: {} })) }; }
 export const scanState = (s) => s.scan ?? { version: 1, records: [], batches: [] };
 const playerKinds = ['status', 'stats', 'attributes', 'financial', 'youth'];
-const numeric = new Set(['number', 'ovr', 'age', 'apps', 'goals', 'assists', 'clean_sheets', 'rank', 'played', 'won', 'draw', 'lost', 'gf', 'ga', 'gd', 'points', 'potential_min', 'potential_max', 'value', 'wage', 'fee']);
+const numeric = new Set(['baseline_ovr', 'dynamic_ovr', 'number', 'ovr', 'age', 'apps', 'goals', 'assists', 'clean_sheets', 'rank', 'played', 'won', 'draw', 'lost', 'gf', 'ga', 'gd', 'points', 'potential_min', 'potential_max', 'value', 'wage', 'fee']);
 const moneyFields = new Set(['value', 'wage', 'fee']);
 const text = (v) => typeof v === 'string' && v.trim() ? v.trim() : null;
 function parseNumber(s, signed = false) { return (signed ? /^-?\d+$/ : /^\d+$/).test(s.trim()) ? Number(s) : null; }
@@ -89,12 +103,15 @@ export function normalizeAssisted(input) {
         }
         else
             need(d.month === null, 'Unexpected month');
-        const rows = d.rows.map((r, i) => { need(r?.cells && typeof r.cells === 'object' && !Array.isArray(r.cells), 'Invalid assisted row'); need(Object.keys(r.cells).sort().join(',') === [...fields[k]].sort().join(','), 'Unexpected/missing fields'); const cells = {}; const warnings = ['Externally transcribed; verify against source']; for (const f of fields[k]) {
+        const rows = d.rows.map((r, i) => { need(r?.cells && typeof r.cells === 'object' && !Array.isArray(r.cells), 'Invalid assisted row'); need(allowedFields(k, r.cells), 'Unexpected/missing fields'); extendedCheck(k, r.cells); const cells = {}; const warnings = ['Externally transcribed; verify against source']; for (const f of Object.keys(r.cells)) {
             const v = r.cells[f];
             if (v === null)
                 warnings.push(f + ': unknown');
-            else if (numeric.has(f))
+            else if (numeric.has(f)) {
                 integer(v, f === 'gd' ? -9999 : 0, moneyFields.has(f) ? 1e12 : 99999);
+                if (['ovr', 'baseline_ovr', 'dynamic_ovr', 'potential_min', 'potential_max'].includes(f))
+                    integer(v, 1, 99);
+            }
             else
                 label(v);
             cells[f] = v;
@@ -112,13 +129,14 @@ export function normalizeAssisted(input) {
 export function assertAssistedScope(s, careerId, ctx, allowFuturePreview = false) { const c = byId(s.careers, careerId), se = byId(s.seasons, c.seasonId), j = byId(s.journeys, c.journeyId); need(c.edition.toLowerCase() === ctx.edition.toLowerCase() && j.club.trim().toLowerCase() === ctx.club.trim().toLowerCase(), 'Assisted package edition/club does not match selected career'); need((ctx.careerId === undefined || ctx.careerId === c.id) && (ctx.seasonId === undefined || ctx.seasonId === se.id) && (ctx.journeyId === undefined || ctx.journeyId === j.id), 'Package belongs to another career / season / club journey'); if (ctx.observedOn !== null)
     need(ctx.observedOn >= se.joined && ctx.observedOn <= (se.left ?? se.end) && (allowFuturePreview || ctx.observedOn <= c.gameDate), 'Assisted observation date outside selected season/game time'); }
 function cellCheck(k, c) {
-    need(Object.keys(c).sort().join(',') === [...fields[k]].sort().join(','), 'Unexpected/missing fields');
+    need(allowedFields(k, c), 'Unexpected/missing fields');
+    extendedCheck(k, c);
     for (const [f, v] of Object.entries(c)) {
         if (v === null)
             continue;
         if (numeric.has(f)) {
             integer(v, f === 'gd' ? -9999 : 0, moneyFields.has(f) ? 1e12 : 99999);
-            if (['ovr', 'potential_min', 'potential_max'].includes(f))
+            if (['ovr', 'baseline_ovr', 'dynamic_ovr', 'potential_min', 'potential_max'].includes(f))
                 integer(v, 1, 99);
             if (f === 'age')
                 integer(v, 14, 60);
@@ -235,7 +253,7 @@ export function performScan(s, q, close) {
                     const old = s.snapshots.find(x => x.playerId === p.id && x.seasonId === se.id && x.date === q.observedOn);
                     const next = { id: old?.id ?? `scansnapshot:${ss.records.length + 1}`, playerId: p.id, seasonId: se.id, date: q.observedOn, ovr: old?.ovr ?? null, age: old?.age ?? null, position: old?.position ?? null, value: old?.value ?? null, currency: old?.currency ?? null };
                     for (const [f, source] of [['ovr', 'ovr'], ['age', 'age'], ['position', 'pos'], ['value', 'value']]) {
-                        const nv = v[source];
+                        const nv = f === 'ovr' && /^FC\s*27$/i.test(c.edition) ? (v.dynamic_ovr ?? v.ovr) : v[source];
                         if (nv !== null && nv !== undefined) {
                             need(next[f] === null || next[f] === nv || d.correction, 'Conflicting snapshot field; review correction');
                             Object.assign(next, { [f]: nv });
@@ -243,6 +261,28 @@ export function performScan(s, q, close) {
                                 need(q.currency !== null, 'Currency required');
                                 need(next.currency === null || next.currency === q.currency || d.correction, 'Currency conflict');
                                 next.currency = q.currency;
+                            }
+                        }
+                    }
+                    if (/^FC\s*27$/i.test(c.edition)) {
+                        const rated = v.baseline_ovr;
+                        const dynamic = (v.dynamic_ovr ?? v.ovr);
+                        if (rated != null) {
+                            need(next.baselineOvr == null || next.baselineOvr === rated || d.correction, 'Baseline OVR conflict');
+                            next.baselineOvr = rated;
+                        }
+                        if (dynamic != null) {
+                            need(next.dynamicOvr == null || next.dynamicOvr === dynamic || d.correction, 'Dynamic OVR conflict');
+                            next.dynamicOvr = dynamic;
+                        }
+                        if (v.loan_status === 'active' || v.loan_status === 'unknown')
+                            next.loanClub = null;
+                        for (const [field, source] of [['baselinePosition', 'baseline_position'], ['form', 'form'], ['morale', 'morale'], ['matchFitness', 'match_fitness'], ['growthProfile', 'growth_profile'], ['squadRank', 'squad_rank'], ['loanStatus', 'loan_status'], ['loanClub', 'loan_club']]) {
+                            const value = v[source];
+                            if (value != null) {
+                                const previous = next[field];
+                                need(previous == null || previous === value || d.correction, 'FC27 snapshot detail conflict: ' + source);
+                                Object.assign(next, { [field]: value });
                             }
                         }
                     }

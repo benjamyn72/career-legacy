@@ -17,7 +17,7 @@ export const seasonLabel = (start, end) => start.slice(0, 4) === end.slice(0, 4)
 const types = ['career_start', 'transfer_window_end', 'season_end'];
 const required = { career_start: ['status', 'attributes', 'financial', 'youth'], transfer_window_end: ['status', 'transfer', 'youth'], season_end: ['status', 'stats', 'attributes', 'financial', 'youth', 'league', 'transfer'] };
 const optional = { career_start: ['stats', 'league', 'transfer'], transfer_window_end: ['attributes', 'financial'], season_end: [] };
-function checkKinds(t, docs, empty) { need(types.includes(t) && Array.isArray(empty) && new Set(empty).size === empty.length && empty.every(x => x === 'youth' || x === 'transfer'), 'Invalid import type or empty sections'); const set = new Set(docs.map(x => x.kind)); need(empty.every(x => !set.has(x)), 'Empty section also has rows'); need(required[t].every(x => set.has(x) || empty.includes(x)), 'Missing required source: ' + required[t].filter(x => !set.has(x) && !empty.includes(x)).join(', ')); need([...set, ...empty].every(k => required[t].includes(k) || optional[t].includes(k)), 'Source not valid for import type'); }
+function checkKinds(t, docs, empty, edition = 'FC26') { need(types.includes(t) && Array.isArray(empty) && new Set(empty).size === empty.length && empty.every(x => x === 'youth' || x === 'transfer'), 'Invalid import type or empty sections'); const set = new Set(docs.map(x => x.kind)); need(empty.every(x => !set.has(x)), 'Empty section also has rows'); const fc27 = /^FC\s*27$/i.test(edition); const must = fc27 ? (t === 'season_end' ? ['status', 'stats'] : ['status']) : required[t]; const allowed = fc27 ? ['status', 'stats', 'attributes', 'financial', 'youth', 'transfer', 'league'] : [...required[t], ...optional[t]]; need(must.every(x => set.has(x) || empty.includes(x)), 'Missing required source: ' + must.filter(x => !set.has(x) && !empty.includes(x)).join(', ')); need([...set, ...empty].every(k => allowed.includes(k)), 'Source not valid for import type'); }
 // Data URLs only, never executable SVG or remotely linked images. Browser decodes before rendering; cap keeps existing JSON backup practical.
 export function checkPortrait(v) { need(typeof v === 'string' && v.length <= 180000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(v), 'Invalid or oversized portrait (JPEG/PNG/WebP, max ~130 KB)'); const [mime, encoded] = v.split(','); let bytes; try {
     bytes = atob(encoded);
@@ -25,7 +25,7 @@ export function checkPortrait(v) { need(typeof v === 'string' && v.length <= 180
 catch {
     throw Error('Invalid portrait encoding');
 } need((mime.includes('jpeg') && bytes.startsWith('\xff\xd8\xff')) || (mime.includes('png') && bytes.startsWith('\x89PNG\r\n\x1a\n')) || (mime.includes('webp') && bytes.startsWith('RIFF') && bytes.slice(8, 12) === 'WEBP'), 'Portrait image header mismatch'); }
-export function normalizeCycle(raw) { const e = raw; need(e?.format === 'cl-assisted-scan-v2' && types.includes(e.importType), 'Invalid typed assisted package'); const a = normalizeAssisted({ ...e, format: 'cl-assisted-scan-v1' }); const meta = { importType: e.importType, context: a.context, windowId: e.windowId ?? null, emptyKinds: e.emptyKinds ?? [], portraits: e.portraits ?? [] }; checkKinds(meta.importType, a.documents, meta.emptyKinds); need((meta.importType === 'transfer_window_end') === (typeof meta.windowId === 'string'), 'Transfer window ID required only for window review'); need(Array.isArray(meta.portraits) && meta.portraits.length <= 100, 'Invalid portraits'); for (const p of meta.portraits) {
+export function normalizeCycle(raw) { const e = raw; need(e?.format === 'cl-assisted-scan-v2' && types.includes(e.importType), 'Invalid typed assisted package'); const a = normalizeAssisted({ ...e, format: 'cl-assisted-scan-v1' }); const meta = { importType: e.importType, context: a.context, windowId: e.windowId ?? null, emptyKinds: e.emptyKinds ?? [], portraits: e.portraits ?? [] }; checkKinds(meta.importType, a.documents, meta.emptyKinds, a.context.edition); need((meta.importType === 'transfer_window_end') === (typeof meta.windowId === 'string'), 'Transfer window ID required only for window review'); need(Array.isArray(meta.portraits) && meta.portraits.length <= 100, 'Invalid portraits'); for (const p of meta.portraits) {
     label(p.name);
     checkPortrait(p.image);
     need(p.playerId === undefined, 'External package cannot assign internal player IDs');
@@ -61,7 +61,7 @@ export function performCycle(s, q, meta) {
     need(meta.context.observedOn === q.observedOn && meta.context.currency === q.currency, 'Import date/currency mismatch');
     const sl = seasonLabel(se.start, se.end);
     need(meta.context.seasonLabel === sl || meta.context.seasonLabel === `${se.start.slice(0, 4)}/${se.end.slice(0, 4)}`, 'Season label mismatch');
-    checkKinds(meta.importType, q.documents.filter(d => d.rows.length), meta.emptyKinds);
+    checkKinds(meta.importType, q.documents.filter(d => d.rows.length), meta.emptyKinds, c.edition);
     need((meta.importType === 'transfer_window_end') === (typeof meta.windowId === 'string'), 'Invalid window');
     const r = init(s);
     const prior = r.reviews.find(x => x.journeyId === j.id && x.type === meta.importType && (meta.importType === 'career_start' || x.seasonId === se.id && x.windowId === meta.windowId));
@@ -98,13 +98,16 @@ export function performCycle(s, q, meta) {
     }
     for (const d of q.documents.filter(d => d.kind === 'youth'))
         for (const row of d.rows)
-            addAcademyObserved(s, q, row.entityId, row.cells.pos, row.cells.ovr);
+            addAcademyObserved(s, q, row.entityId, row.cells.pos, /^FC\s*27$/i.test(c.edition) ? row.cells.baseline_ovr ?? null : row.cells.ovr);
     for (const pid of new Set([...senior, ...young])) {
         const y = game(s).youth.find(x => x.playerId === pid && x.journeyId === j.id);
         if (y && y.baselineOVR === null) {
             const observed = s.snapshots.find(x => x.playerId === pid && x.seasonId === se.id && x.date === q.observedOn && x.ovr !== null);
-            if (observed)
-                y.baselineOVR = observed.ovr;
+            if (observed) {
+                const value = /^FC\s*27$/i.test(c.edition) ? observed.baselineOvr ?? null : observed.ovr;
+                if (value !== null)
+                    y.baselineOVR = value;
+            }
         }
     }
     for (const pid of senior) {
@@ -123,7 +126,7 @@ export function performCycle(s, q, meta) {
             if (players.length !== 1)
                 continue;
             const p = players[0], sp = s.spells.find(x => x.playerId === p.id && x.journeyId === j.id && x.end === null);
-            if (sp && !senior.has(p.id) && String(v.date) > sp.start) {
+            if (sp && !senior.has(p.id) && String(v.date) > sp.start && (!/^FC\s*27$/i.test(c.edition) || v.transfer_type === 'permanent')) {
                 sp.end = prevDay(String(v.date));
             }
         }
@@ -170,7 +173,7 @@ export function performRoster(s, q) { const c = byId(s.careers, q.careerId), se 
     need(!s.players.some(x => x.id === q.playerId), 'Duplicate player ID');
     s.players.push({ id: q.playerId, careerId: c.id, name: q.name, nationality: q.country });
     performGame(s, { type: 'academyAction', careerId: c.id, id: `sign:${q.playerId}`, playerId: q.playerId, kind: 'sign', country: q.country, reportId: q.reportId, eaAllows: true });
-    performGame(s, { type: 'enrollYouth', careerId: c.id, playerId: q.playerId, baselineOVR: q.ovr });
+    performGame(s, { type: 'enrollYouth', careerId: c.id, playerId: q.playerId, baselineOVR: /^FC\s*27$/i.test(c.edition) ? null : q.ovr });
     r.academy.push({ playerId: q.playerId, journeyId: c.journeyId, joined: c.gameDate, promoted: null, position: q.position, observed: false });
     s.snapshots.push({ id: `talent:${q.playerId}`, playerId: q.playerId, seasonId: se.id, date: c.gameDate, ovr: q.ovr, age: null, position: q.position, value: null, currency: null });
     if (q.portrait)
@@ -178,7 +181,7 @@ export function performRoster(s, q) { const c = byId(s.careers, q.careerId), se 
     return;
 } const y = r.academy.find(x => x.playerId === q.playerId && x.journeyId === c.journeyId); need(y && y.promoted === null, 'Not active academy talent'); performGame(s, { type: 'academyAction', careerId: c.id, id: `promote:${q.playerId}`, playerId: q.playerId, kind: 'promote', country: null, reportId: null, eaAllows: true, spellId: q.spellId }); y.promoted = c.gameDate; }
 export function activeAcademy(s, jid) { return roster(s).academy.filter(x => x.journeyId === jid && x.promoted === null); }
-export function playerCard(s, pid, sid) { const se = byId(s.seasons, sid), p = byId(s.players, pid); need(p.careerId === se.careerId, 'Card scope'); const hist = s.snapshots.filter(x => x.playerId === pid && byId(s.seasons, x.seasonId).journeyId === se.journeyId && x.date <= (se.left ?? se.end)).sort((a, b) => a.date.localeCompare(b.date)); const last = (f) => hist.filter(x => x[f] !== null).at(-1); const ov = last('ovr'), val = last('value'), a = last('age'), pos = last('position'); const status = scanState(s).records.filter(x => x.entityId === pid && x.kind === 'status' && byId(s.seasons, x.seasonId).journeyId === se.journeyId && x.observedOn <= (se.left ?? se.end)).sort((a, b) => a.observedOn.localeCompare(b.observedOn)).at(-1); const y = roster(s).academy.find(x => x.playerId === pid && x.journeyId === se.journeyId); return { player: p, ovr: ov?.ovr ?? null, ovrDate: ov?.date ?? null, age: a?.age ?? null, position: pos?.position ?? y?.position ?? null, value: val?.value ?? null, currency: val?.currency ?? null, role: status?.cells.role ?? null, number: status?.cells.number ?? null, observedOn: hist.at(-1)?.date ?? null, portrait: portraitFor(s, pid), pendingFirstTeam: !!y?.promoted && !status, stat: s.stats.find(x => x.playerId === pid && x.seasonId === sid && x.scope === 'total') ?? null }; }
+export function playerCard(s, pid, sid) { const se = byId(s.seasons, sid), p = byId(s.players, pid); need(p.careerId === se.careerId, 'Card scope'); const hist = s.snapshots.filter(x => x.playerId === pid && byId(s.seasons, x.seasonId).journeyId === se.journeyId && x.date <= (se.left ?? se.end)).sort((a, b) => a.date.localeCompare(b.date)); const last = (f) => hist.filter(x => x[f] !== null).at(-1); const ov = last('ovr'), val = last('value'), a = last('age'), pos = last('position'); const status = scanState(s).records.filter(x => x.entityId === pid && x.kind === 'status' && byId(s.seasons, x.seasonId).journeyId === se.journeyId && x.observedOn <= (se.left ?? se.end)).sort((a, b) => a.observedOn.localeCompare(b.observedOn)).at(-1); const y = roster(s).academy.find(x => x.playerId === pid && x.journeyId === se.journeyId); return { player: p, ovr: ov?.ovr ?? null, baselineOvr: /^FC\s*27$/i.test(byId(s.careers, p.careerId).edition) ? (hist.filter(x => x.baselineOvr != null).at(-1)?.baselineOvr ?? null) : (ov?.ovr ?? null), baselinePosition: hist.filter(x => x.baselineOvr != null).at(-1)?.baselinePosition ?? null, dynamicOvr: /^FC\s*27$/i.test(byId(s.careers, p.careerId).edition) ? (hist.filter(x => x.dynamicOvr != null).at(-1)?.dynamicOvr ?? ov?.ovr ?? null) : null, form: hist.filter(x => x.form != null).at(-1)?.form ?? null, morale: hist.filter(x => x.morale != null).at(-1)?.morale ?? null, matchFitness: hist.filter(x => x.matchFitness != null).at(-1)?.matchFitness ?? null, loanStatus: hist.filter(x => x.loanStatus != null).at(-1)?.loanStatus ?? null, loanClub: hist.filter(x => x.loanStatus != null).at(-1)?.loanClub ?? null, ovrDate: ov?.date ?? null, age: a?.age ?? null, position: pos?.position ?? y?.position ?? null, value: val?.value ?? null, currency: val?.currency ?? null, role: status?.cells.role ?? null, number: status?.cells.number ?? null, observedOn: hist.at(-1)?.date ?? null, portrait: portraitFor(s, pid), pendingFirstTeam: !!y?.promoted && !status, stat: s.stats.find(x => x.playerId === pid && x.seasonId === sid && x.scope === 'total') ?? null }; }
 export function validateRoster(s) { if (!s.roster)
     return; const r = s.roster; need(r.version === 1 && Array.isArray(r.reviews) && Array.isArray(r.academy) && Array.isArray(r.media), 'Roster schema'); const unique = (a) => need(new Set(a).size === a.length, 'Duplicate roster key'); unique(r.academy.map(x => canonical([x.journeyId, x.playerId]))); unique(r.reviews.map(x => canonical([x.journeyId, x.type, x.type === 'career_start' ? null : x.seasonId, x.windowId]))); unique(r.media.map(x => x.id)); let bytes = 0; for (const m of r.media) {
     key(m.id);

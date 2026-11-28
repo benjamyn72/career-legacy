@@ -123,8 +123,15 @@ export function validate(s) {
         date(x.date);
         need(x.date >= se.joined && x.date <= (se.left ?? se.end) && x.date <= byId(s.careers, se.careerId).gameDate, 'Snapshot date');
         nullableInt(x.ovr, 1, 99);
+        nullableInt(x.baselineOvr ?? null, 1, 99);
+        nullableInt(x.dynamicOvr ?? null, 1, 99);
         nullableInt(x.age, 14, 60);
         nullableInt(x.value);
+        for (const v of [x.form, x.morale, x.matchFitness, x.growthProfile, x.squadRank, x.loanClub, x.baselinePosition])
+            if (v != null)
+                label(v);
+        if (x.loanStatus != null)
+            need(['active', 'loaned_out', 'loaned_in', 'unknown'].includes(x.loanStatus), 'Loan status');
         if (x.position !== null)
             label(x.position);
         if (x.currency !== null)
